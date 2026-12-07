@@ -109,7 +109,7 @@ refreshing=true;
 try{
 const day=$('day').value;
 const [rows,currentKasa]=await Promise.all([api('ssoil_snapshots?kind=eq.kasa%3A'+day+'&select=data&limit=1'),day===today()?api('ssoil_snapshots?kind=eq.kasa&select=data&limit=1'):Promise.resolve([])]);
-const prices=await api('ssoil_fuel_daily_prices?sale_date=lte.'+day+'&select=sale_date,fuel_type,purchase_price,sale_price&order=sale_date.desc&limit=3000');
+const prices=await api('ssoil_fuel_daily_prices?sale_date=eq.'+day+'&select=sale_date,fuel_type,purchase_price,sale_price&order=sale_date.desc&limit=3000');
 const stocks=await api('ssoil_fuel_daily_stock?stock_date=eq.'+day+'&select=fuel_id,closing_liters,sold_liters');
 const products=day===today()?await api('ssoil_snapshots?kind=eq.products&select=data&limit=1'):[];
 const dailySalesRows=await api('ssoil_snapshots?kind=eq.daily-sales&select=data&limit=1');
@@ -122,7 +122,7 @@ api('ssoil_fuel_purchase_prices?select=fuel_type,purchase_price,updated_at')
 const old=archive[day]||{},next={...old};
 if(rows[0]?.data)next.kasa=rows[0].data;
 if(day===today()&&currentKasa[0]?.data&&String(currentKasa[0].data.date)===day)next.kasa=currentKasa[0].data;
-const priceMap=structuredClone(old.prices||{});const fetchedPrices={};for(const x of prices){const type=x.fuel_type;fetchedPrices[type]??={};if(fetchedPrices[type].sale_price==null&&x.sale_price!=null)fetchedPrices[type].sale_price=x.sale_price;if(fetchedPrices[type].purchase_price==null&&x.purchase_price!=null)fetchedPrices[type].purchase_price=x.purchase_price}for(const [type,p] of Object.entries(fetchedPrices))priceMap[type]={...p,...(old.prices?.[type]||{})};for(const x of prices.filter(x=>x.sale_date===day)){const p=priceMap[x.fuel_type]??={};if(x.sale_price!=null)p.sale_price=x.sale_price;if(x.purchase_price!=null)p.purchase_price=x.purchase_price;}if(day===today()){for(const x of purchasePrices)(priceMap[x.fuel_type]??={}).purchase_price=x.purchase_price;if(products[0]?.data?.products)for(const p of products[0].data.products){const type=({'1':'benzin','2':'dizel','3':'dizel_plus'})[String(p.id)];if(type&&p.price!=null)(priceMap[type]??={}).sale_price=p.price;}}
+const priceMap={};for(const x of prices){if(x.sale_date!==day)continue;const p=priceMap[x.fuel_type]??={};if(x.sale_price!=null)p.sale_price=x.sale_price;if(x.purchase_price!=null)p.purchase_price=x.purchase_price;}if(day===today()){for(const x of purchasePrices)(priceMap[x.fuel_type]??={}).purchase_price=x.purchase_price;if(products[0]?.data?.products)for(const p of products[0].data.products){const type=({'1':'benzin','2':'dizel','3':'dizel_plus'})[String(p.id)];if(type&&p.price!=null)(priceMap[type]??={}).sale_price=p.price;}}
 next.prices=priceMap;next.dailyFuelSales={...(old.dailyFuelSales||{}),...(dailySalesRows[0]?.data?.daily?.[day]||{})};next.fuelSales={...(old.fuelSales||{}),...Object.fromEntries(stocks.map(x=>[String(x.fuel_id),{sold_liters:x.sold_liters}]))};next.banks=banks;next.bankTransactions=bankTransactions;next.bankOpenings=bankOpenings;
 if(stocks.length)next.fuelProducts=Object.fromEntries(stocks.map(x=>[String(x.fuel_id),{stock:x.closing_liters}]));
 if(day===today()&&products[0]?.data?.products){const items=products[0].data.products;next.fuelProducts=Object.fromEntries(items.filter(x=>['1','2','3'].includes(String(x.id))).map(x=>[String(x.id),x]));}
@@ -149,7 +149,7 @@ const running={};let ix=0;
 for(const day of [...days].sort()){
 while(ix<prices.length&&prices[ix].sale_date<=day){const p=prices[ix++],v=running[p.fuel_type]??={};if(p.sale_price!=null)v.sale_price=p.sale_price;if(p.purchase_price!=null)v.purchase_price=p.purchase_price}
 const prev=archive[day]||{};
-const next={...prev,kasa:kasaByDay[day]??prev.kasa??{},prices:Object.fromEntries(['benzin','dizel','dizel_plus'].map(t=>[t,{...(running[t]||{}),...(prev.prices?.[t]||{}),...Object.fromEntries(Object.entries(prices.find(p=>p.sale_date===day&&p.fuel_type===t)||{}).filter(([k,v])=>['sale_price','purchase_price'].includes(k)&&v!=null))}])),fuelProducts:stocksByDay[day]??prev.fuelProducts??{},fuelSales:salesByDay[day]??prev.fuelSales??{},dailyFuelSales:{...(prev.dailyFuelSales||{}),...(dailySales[day]||{})}};
+const next={...prev,kasa:kasaByDay[day]??prev.kasa??{},prices:Object.fromEntries(['benzin','dizel','dizel_plus'].map(t=>[t,Object.fromEntries(Object.entries(prices.find(p=>p.sale_date===day&&p.fuel_type===t)||{}).filter(([k,v])=>['sale_price','purchase_price'].includes(k)&&v!=null))])),fuelProducts:stocksByDay[day]??prev.fuelProducts??{},fuelSales:salesByDay[day]??prev.fuelSales??{},dailyFuelSales:{...(prev.dailyFuelSales||{}),...(dailySales[day]||{})}};
 const [tx,op]=await Promise.all([allRows('ssoil_shift_transactions','select=kind,first_value,second_value,description,amount,bank_id&business_date=eq.'+day+'&deleted_at=is.null&order=id.asc'),allRows('ssoil_shift_bank_opening','select=bank_id,opening_balance&business_date=eq.'+day+'&order=bank_id.asc')]);next.banks=banks;next.bankTransactions=tx;next.bankOpenings=op;
 await putDay(day,next);archive[day]=next;status('Geçmiş güncelleniyor: '+day)
 }
