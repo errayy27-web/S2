@@ -104,10 +104,10 @@ $('details').innerHTML=out;
 
 }
 async function fetchCurrent(){
-if(refreshing||syncing||!session||!navigator.onLine)return;
+if(refreshing||!session||!navigator.onLine)return;
 refreshing=true;
 try{
-const day=$('day').value;
+const day=today();
 const [rows,currentKasa]=await Promise.all([api('ssoil_snapshots?kind=eq.kasa%3A'+day+'&select=data&limit=1'),day===today()?api('ssoil_snapshots?kind=eq.kasa&select=data&limit=1'):Promise.resolve([])]);
 const prices=await api('ssoil_fuel_daily_prices?sale_date=eq.'+day+'&select=sale_date,fuel_type,purchase_price,sale_price&order=sale_date.desc&limit=3000');
 const stocks=await api('ssoil_fuel_daily_stock?stock_date=eq.'+day+'&select=fuel_id,closing_liters,sold_liters');
@@ -130,12 +130,12 @@ if(JSON.stringify(old)!==JSON.stringify(next)){archive[day]=next;await putDay(da
 }finally{refreshing=false}
 }
 async function syncAll(){
-if(syncing||!session)return;syncing=true;status('Geçmiş veriler güncelleniyor…');
+if(syncing||!session)return;const cutoff=today();syncing=true;status('Geçmiş veriler güncelleniyor…');
 try{
 const [snapshots,prices,stocks,banks,dailySalesRows]=await Promise.all([
-allRows('ssoil_snapshots','kind=like.kasa%3A%2A&select=kind,data&order=kind.asc'),
-allRows('ssoil_fuel_daily_prices','select=sale_date,fuel_type,purchase_price,sale_price&order=sale_date.asc,fuel_type.asc'),
-allRows('ssoil_fuel_daily_stock','select=stock_date,fuel_id,closing_liters,sold_liters&order=stock_date.asc,fuel_id.asc'),
+allRows('ssoil_snapshots','kind=like.kasa%3A%2A&kind=lt.kasa%3A'+cutoff+'&select=kind,data&order=kind.asc'),
+allRows('ssoil_fuel_daily_prices','sale_date=lt.'+cutoff+'&select=sale_date,fuel_type,purchase_price,sale_price&order=sale_date.asc,fuel_type.asc'),
+allRows('ssoil_fuel_daily_stock','stock_date=lt.'+cutoff+'&select=stock_date,fuel_id,closing_liters,sold_liters&order=stock_date.asc,fuel_id.asc'),
 allRows('ssoil_shift_banks','select=id,name,sort_order&deleted_at=is.null&order=sort_order.asc,id.asc'),
 api('ssoil_snapshots?kind=eq.daily-sales&select=data&limit=1')
 ]);
@@ -146,24 +146,20 @@ for(const p of prices)if(p.sale_date)days.add(p.sale_date);
 const stocksByDay={},salesByDay={};for(const s of stocks){if(!s.stock_date)continue;days.add(s.stock_date);(stocksByDay[s.stock_date]??={})[String(s.fuel_id)]={stock:s.closing_liters};(salesByDay[s.stock_date]??={})[String(s.fuel_id)]={sold_liters:s.sold_liters}}
 prices.sort((a,b)=>String(a.sale_date).localeCompare(String(b.sale_date)));
 const running={};let ix=0;
-for(const day of [...days].sort()){
+for(const day of [...days].filter(d=>d<cutoff).sort()){
 while(ix<prices.length&&prices[ix].sale_date<=day){const p=prices[ix++],v=running[p.fuel_type]??={};if(p.sale_price!=null)v.sale_price=p.sale_price;if(p.purchase_price!=null)v.purchase_price=p.purchase_price}
 const prev=archive[day]||{};
 const next={...prev,kasa:kasaByDay[day]??prev.kasa??{},prices:Object.fromEntries(['benzin','dizel','dizel_plus'].map(t=>[t,Object.fromEntries(Object.entries(prices.find(p=>p.sale_date===day&&p.fuel_type===t)||{}).filter(([k,v])=>['sale_price','purchase_price'].includes(k)&&v!=null))])),fuelProducts:stocksByDay[day]??prev.fuelProducts??{},fuelSales:salesByDay[day]??prev.fuelSales??{},dailyFuelSales:{...(prev.dailyFuelSales||{}),...(dailySales[day]||{})}};
 const [tx,op]=await Promise.all([allRows('ssoil_shift_transactions','select=kind,first_value,second_value,description,amount,bank_id&business_date=eq.'+day+'&deleted_at=is.null&order=id.asc'),allRows('ssoil_shift_bank_opening','select=bank_id,opening_balance&business_date=eq.'+day+'&order=bank_id.asc')]);next.banks=banks;next.bankTransactions=tx;next.bankOpenings=op;
 await putDay(day,next);archive[day]=next;status('Geçmiş güncelleniyor: '+day)
 }
-// Today's live tank stock comes from the products snapshot, as in Android S2.
-try{const products=await api('ssoil_snapshots?kind=eq.products&select=data&limit=1');const items=products[0]?.data?.products;if(Array.isArray(items)){const day=today(),live=Object.fromEntries(items.filter(x=>['1','2','3'].includes(String(x.id))).map(x=>[String(x.id),x]));const current=archive[day]||{},livePrices=structuredClone(current.prices||{});for(const [id,type] of Object.entries({'1':'benzin','2':'dizel','3':'dizel_plus'})){if(live[id]?.price!=null)(livePrices[type]??={}).sale_price=live[id].price;}archive[day]={...current,fuelProducts:live,prices:livePrices};await putDay(day,archive[day]);}}catch(_){}
-
-$('syncInfo').textContent='Son güncelleme: '+new Date().toLocaleString('tr-TR')+' · '+days.size+' tarih';
+$('syncInfo').textContent='Son güncelleme: '+new Date().toLocaleString('tr-TR')+' · '+[...days].filter(d=>d<cutoff).length+' tarih';
 status('Geçmişler telefona kaydedildi.');render()
 }catch(e){status('Geçmiş güncellemesi tamamlanamadı. Tekrar deneyin. Eski kayıtlar korunuyor.')}finally{syncing=false}
-await fetchCurrent().catch(()=>{});
 }
-$('signIn').onclick=async()=>{status('Giriş yapılıyor…');try{const r=await fetch(URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('password').value})});if(!r.ok)throw Error('Giriş başarısız');session=await r.json();session.expiry=Date.now()+(session.expires_in||3600)*1000;localStorage.setItem('ssoil_pwa_session',JSON.stringify(session));$('password').value='';view();refreshGasoilQuote();await syncAll();clearInterval(timer);timer=setInterval(()=>{if(!document.hidden&&navigator.onLine)fetchCurrent().catch(()=>{});},5000)}catch(e){status('Giriş başarısız. Bilgileri ve bağlantıyı kontrol edin.')}};
+$('signIn').onclick=async()=>{status('Giriş yapılıyor…');try{const r=await fetch(URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('password').value})});if(!r.ok)throw Error('Giriş başarısız');session=await r.json();session.expiry=Date.now()+(session.expires_in||3600)*1000;localStorage.setItem('ssoil_pwa_session',JSON.stringify(session));$('password').value='';view();refreshGasoilQuote();await fetchCurrent();clearInterval(timer);timer=setInterval(()=>{if(!document.hidden&&navigator.onLine)fetchCurrent().catch(()=>{});},10000)}catch(e){status('Giriş başarısız. Bilgileri ve bağlantıyı kontrol edin.')}};
 
 $('day').onchange=render;
 $('reload').onclick=async()=>{status('Güncelleniyor…');try{await fetchCurrent();status('Güncellendi')}catch(e){status('Çevrimdışı: kaydedilmiş veriler gösteriliyor.')}};
 $('sync').onclick=syncAll;
-(async()=>{try{archive=await getAllDays()}catch(e){status('Yerel kayıt alanı açılamadı.')}try{session=JSON.parse(localStorage.getItem('ssoil_pwa_session')||'null')}catch(e){}view();status(navigator.onLine?'Hazır.':'Çevrimdışı: kaydedilmiş veriler gösteriliyor.');if(session){refreshGasoilQuote();setInterval(()=>{if(!document.hidden)refreshGasoilQuote()},60000);syncAll();timer=setInterval(()=>{if(!document.hidden&&navigator.onLine)fetchCurrent().catch(()=>{});},5000)}if('serviceWorker'in navigator)navigator.serviceWorker.getRegistrations().then(rs=>Promise.all(rs.map(r=>r.unregister()))).catch(()=>{})})();
+(async()=>{try{archive=await getAllDays()}catch(e){status('Yerel kayıt alanı açılamadı.')}try{session=JSON.parse(localStorage.getItem('ssoil_pwa_session')||'null')}catch(e){}view();status(navigator.onLine?'Hazır.':'Çevrimdışı: kaydedilmiş veriler gösteriliyor.');if(session){refreshGasoilQuote();setInterval(()=>{if(!document.hidden)refreshGasoilQuote()},60000);fetchCurrent().catch(()=>{});timer=setInterval(()=>{if(!document.hidden&&navigator.onLine)fetchCurrent().catch(()=>{});},10000)}if('serviceWorker'in navigator)navigator.serviceWorker.getRegistrations().then(rs=>Promise.all(rs.map(r=>r.unregister()))).catch(()=>{})})();
