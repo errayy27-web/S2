@@ -15,7 +15,7 @@ async function putDay(day,value){const db=await dbOpen();await new Promise((reso
 async function getAllDays(){const db=await dbOpen();const result=await new Promise((resolve,reject)=>{const t=db.transaction('days','readonly'),s=t.objectStore('days'),r=s.getAllKeys(),v=s.getAll();t.oncomplete=()=>resolve([r.result,v.result]);t.onerror=()=>reject(t.error)});db.close();return Object.fromEntries(result[0].map((k,i)=>[k,result[1][i]]))}
 async function authRefresh(){if(!session?.refresh_token)throw Error('Oturum yenileme bilgisi yok');const r=await fetch(URL+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:session.refresh_token})});if(!r.ok)throw Error('Oturum yenilenemedi');session=await r.json();session.expiry=Date.now()+(session.expires_in||3600)*1000;localStorage.setItem('ssoil_pwa_session',JSON.stringify(session))}
 async function api(path,retry=true){if(session?.expiry&&Date.now()>session.expiry-120000)await authRefresh();const r=await fetch(URL+'/rest/v1/'+path,{cache:'no-store',headers:{apikey:KEY,Authorization:'Bearer '+session.access_token}});if(r.status===401&&retry){await authRefresh();return api(path,false)}if(!r.ok)throw Error('Sunucu yanıtı: '+r.status);return r.json()}
-async function allRows(table,query){const result=[];for(let offset=0;offset<100000;offset+=500){const rows=await api(table+'?'+query+'&limit=500&offset='+offset);result.push(...rows);if(rows.length<500)break}return result}
+async function allRows(table,query){const result=[];let offset=0;for(;;){const rows=await api(table+'?'+query+'&limit=500&offset='+offset);if(!Array.isArray(rows))throw Error('Geçersiz geçmiş yanıtı');if(rows.length===0)break;result.push(...rows);offset+=rows.length;}return result}
 function line(label,v,unit='KM'){return '<div class="line"><span>'+safe(label)+'</span><b>'+fmt(v,unit)+'</b></div>'}
 function section(title,lines){return '<div class="card"><h2>'+title+'</h2>'+lines+'</div>'}
 function val(o,k){return o&&o[k]!=null?o[k]:null}
@@ -133,9 +133,9 @@ async function syncAll(){
 if(syncing||!session)return;syncing=true;status('Geçmiş veriler güncelleniyor…');
 try{
 const [snapshots,prices,stocks,banks]=await Promise.all([
-allRows('ssoil_snapshots','kind=like.kasa%3A%2A&select=kind,data'),
-allRows('ssoil_fuel_daily_prices','select=sale_date,fuel_type,purchase_price,sale_price&order=sale_date.asc'),
-allRows('ssoil_fuel_daily_stock','select=stock_date,fuel_id,closing_liters'),
+allRows('ssoil_snapshots','kind=like.kasa%3A%2A&select=kind,data&order=kind.asc'),
+allRows('ssoil_fuel_daily_prices','select=sale_date,fuel_type,purchase_price,sale_price&order=sale_date.asc,fuel_type.asc'),
+allRows('ssoil_fuel_daily_stock','select=stock_date,fuel_id,closing_liters&order=stock_date.asc,fuel_id.asc'),
 api('ssoil_shift_banks?select=id,name,sort_order&deleted_at=is.null&order=sort_order.asc')
 ]);
 const days=new Set(Object.keys(archive));const kasaByDay={};
