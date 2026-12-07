@@ -104,7 +104,7 @@ $('details').innerHTML=out;
 
 }
 async function fetchCurrent(){
-if(refreshing||!session||!navigator.onLine)return;
+if(refreshing||syncing||!session||!navigator.onLine)return;
 refreshing=true;
 try{
 const day=$('day').value;
@@ -132,31 +132,33 @@ if(JSON.stringify(old)!==JSON.stringify(next)){archive[day]=next;await putDay(da
 async function syncAll(){
 if(syncing||!session)return;syncing=true;status('Geçmiş veriler güncelleniyor…');
 try{
-const [snapshots,prices,stocks,banks]=await Promise.all([
+const [snapshots,prices,stocks,banks,dailySalesRows]=await Promise.all([
 allRows('ssoil_snapshots','kind=like.kasa%3A%2A&select=kind,data&order=kind.asc'),
 allRows('ssoil_fuel_daily_prices','select=sale_date,fuel_type,purchase_price,sale_price&order=sale_date.asc,fuel_type.asc'),
-allRows('ssoil_fuel_daily_stock','select=stock_date,fuel_id,closing_liters&order=stock_date.asc,fuel_id.asc'),
-api('ssoil_shift_banks?select=id,name,sort_order&deleted_at=is.null&order=sort_order.asc')
+allRows('ssoil_fuel_daily_stock','select=stock_date,fuel_id,closing_liters,sold_liters&order=stock_date.asc,fuel_id.asc'),
+allRows('ssoil_shift_banks','select=id,name,sort_order&deleted_at=is.null&order=sort_order.asc,id.asc'),
+api('ssoil_snapshots?kind=eq.daily-sales&select=data&limit=1')
 ]);
-const days=new Set(Object.keys(archive));const kasaByDay={};
+const dailySales=dailySalesRows[0]?.data?.daily||{};
+const days=new Set([...Object.keys(archive),...Object.keys(dailySales).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d))]);const kasaByDay={};
 for(const s of snapshots){const day=String(s.kind||'').slice(5);if(/^\d{4}-\d{2}-\d{2}$/.test(day)&&s.data){days.add(day);kasaByDay[day]=s.data}}
 for(const p of prices)if(p.sale_date)days.add(p.sale_date);
-const stocksByDay={};for(const s of stocks){if(!s.stock_date)continue;days.add(s.stock_date);(stocksByDay[s.stock_date]??={})[String(s.fuel_id)]={stock:s.closing_liters}}
+const stocksByDay={},salesByDay={};for(const s of stocks){if(!s.stock_date)continue;days.add(s.stock_date);(stocksByDay[s.stock_date]??={})[String(s.fuel_id)]={stock:s.closing_liters};(salesByDay[s.stock_date]??={})[String(s.fuel_id)]={sold_liters:s.sold_liters}}
 prices.sort((a,b)=>String(a.sale_date).localeCompare(String(b.sale_date)));
 const running={};let ix=0;
 for(const day of [...days].sort()){
 while(ix<prices.length&&prices[ix].sale_date<=day){const p=prices[ix++],v=running[p.fuel_type]??={};if(p.sale_price!=null)v.sale_price=p.sale_price;if(p.purchase_price!=null)v.purchase_price=p.purchase_price}
 const prev=archive[day]||{};
-const next={...prev,kasa:kasaByDay[day]??prev.kasa??{},prices:Object.fromEntries(['benzin','dizel','dizel_plus'].map(t=>[t,{...(running[t]||{})}])),fuelProducts:stocksByDay[day]??prev.fuelProducts??{}};
-try{const [tx,op]=await Promise.all([api('ssoil_shift_transactions?select=kind,first_value,second_value,description,amount,bank_id&business_date=eq.'+day+'&deleted_at=is.null'),api('ssoil_shift_bank_opening?select=bank_id,opening_balance&business_date=eq.'+day)]);next.banks=banks;next.bankTransactions=tx;next.bankOpenings=op;}catch(e){next.banks=banks;}
-archive[day]=next;await putDay(day,next)
+const next={...prev,kasa:kasaByDay[day]??prev.kasa??{},prices:Object.fromEntries(['benzin','dizel','dizel_plus'].map(t=>[t,{...(running[t]||{})}])),fuelProducts:stocksByDay[day]??prev.fuelProducts??{},fuelSales:salesByDay[day]??prev.fuelSales??{},dailyFuelSales:dailySales[day]??prev.dailyFuelSales??{}};
+const [tx,op]=await Promise.all([allRows('ssoil_shift_transactions','select=kind,first_value,second_value,description,amount,bank_id&business_date=eq.'+day+'&deleted_at=is.null&order=id.asc'),allRows('ssoil_shift_bank_opening','select=bank_id,opening_balance&business_date=eq.'+day+'&order=bank_id.asc')]);next.banks=banks;next.bankTransactions=tx;next.bankOpenings=op;
+await putDay(day,next);archive[day]=next;status('Geçmiş güncelleniyor: '+day)
 }
 // Today's live tank stock comes from the products snapshot, as in Android S2.
 try{const products=await api('ssoil_snapshots?kind=eq.products&select=data&limit=1');const items=products[0]?.data?.products;if(Array.isArray(items)){const day=today(),live=Object.fromEntries(items.filter(x=>['1','2','3'].includes(String(x.id))).map(x=>[String(x.id),x]));archive[day]={...(archive[day]||{}),fuelProducts:live};await putDay(day,archive[day]);}}catch(_){}
-await fetchCurrent();
+
 $('syncInfo').textContent='Son güncelleme: '+new Date().toLocaleString('tr-TR')+' · '+days.size+' tarih';
 status('Geçmişler telefona kaydedildi.');render()
-}catch(e){status('Çevrimdışı: telefona kaydedilmiş geçmişler kullanılabilir.')}finally{syncing=false}
+}catch(e){status('Geçmiş güncellemesi tamamlanamadı. Tekrar deneyin. Eski kayıtlar korunuyor.')}finally{syncing=false}
 }
 $('signIn').onclick=async()=>{status('Giriş yapılıyor…');try{const r=await fetch(URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('password').value})});if(!r.ok)throw Error('Giriş başarısız');session=await r.json();session.expiry=Date.now()+(session.expires_in||3600)*1000;localStorage.setItem('ssoil_pwa_session',JSON.stringify(session));$('password').value='';view();refreshGasoilQuote();await syncAll();clearInterval(timer);timer=setInterval(()=>{if(!document.hidden&&navigator.onLine)fetchCurrent().catch(()=>{});},5000)}catch(e){status('Giriş başarısız. Bilgileri ve bağlantıyı kontrol edin.')}};
 
