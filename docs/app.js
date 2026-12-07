@@ -6,7 +6,7 @@ let session=null,archive={},timer=null,syncing=false,refreshing=false;
 const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
 $('day').value=today();
 const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const num=v=>{const n=Number(v);return Number.isFinite(n)?n:null};
+const num=v=>{if(v==null||v==='')return null;const n=Number(v);return Number.isFinite(n)?n:null};
 const fmt=(v,unit='KM')=>num(v)===null?'Veri yok':num(v).toFixed(2)+' '+unit;
 function status(s){$('status').textContent=s}
 function view(){const ok=!!session?.access_token;$('login').hidden=ok;$('app').hidden=!ok;if(ok)render()}
@@ -123,7 +123,7 @@ const old=archive[day]||{},next={...old};
 if(rows[0]?.data)next.kasa=rows[0].data;
 if(day===today()&&currentKasa[0]?.data&&String(currentKasa[0].data.date)===day)next.kasa=currentKasa[0].data;
 const priceMap={};for(const x of prices){const type=x.fuel_type;priceMap[type]??={};if(priceMap[type].sale_price==null&&x.sale_price!=null)priceMap[type].sale_price=x.sale_price;if(priceMap[type].purchase_price==null&&x.purchase_price!=null)priceMap[type].purchase_price=x.purchase_price}if(day===today()){for(const x of purchasePrices)(priceMap[x.fuel_type]??={}).purchase_price=x.purchase_price;if(products[0]?.data?.products)for(const p of products[0].data.products){const type=({'1':'benzin','2':'dizel','3':'dizel_plus'})[String(p.id)];if(type&&p.price!=null)(priceMap[type]??={}).sale_price=p.price;}}
-next.prices=priceMap;next.dailyFuelSales=dailySalesRows[0]?.data?.daily?.[day]||old.dailyFuelSales||{};next.fuelSales=Object.fromEntries(stocks.map(x=>[String(x.fuel_id),{sold_liters:x.sold_liters}]));next.banks=banks;next.bankTransactions=bankTransactions;next.bankOpenings=bankOpenings;
+next.prices=priceMap;next.dailyFuelSales={...(old.dailyFuelSales||{}),...(dailySalesRows[0]?.data?.daily?.[day]||{})};next.fuelSales={...(old.fuelSales||{}),...Object.fromEntries(stocks.map(x=>[String(x.fuel_id),{sold_liters:x.sold_liters}]))};next.banks=banks;next.bankTransactions=bankTransactions;next.bankOpenings=bankOpenings;
 if(stocks.length)next.fuelProducts=Object.fromEntries(stocks.map(x=>[String(x.fuel_id),{stock:x.closing_liters}]));
 if(day===today()&&products[0]?.data?.products){const items=products[0].data.products;next.fuelProducts=Object.fromEntries(items.filter(x=>['1','2','3'].includes(String(x.id))).map(x=>[String(x.id),x]));}
 if(JSON.stringify(old)!==JSON.stringify(next)){archive[day]=next;await putDay(day,next);if($('day').value===day)render();}
@@ -149,7 +149,7 @@ const running={};let ix=0;
 for(const day of [...days].sort()){
 while(ix<prices.length&&prices[ix].sale_date<=day){const p=prices[ix++],v=running[p.fuel_type]??={};if(p.sale_price!=null)v.sale_price=p.sale_price;if(p.purchase_price!=null)v.purchase_price=p.purchase_price}
 const prev=archive[day]||{};
-const next={...prev,kasa:kasaByDay[day]??prev.kasa??{},prices:Object.fromEntries(['benzin','dizel','dizel_plus'].map(t=>[t,{...(running[t]||{})}])),fuelProducts:stocksByDay[day]??prev.fuelProducts??{},fuelSales:salesByDay[day]??prev.fuelSales??{},dailyFuelSales:dailySales[day]??prev.dailyFuelSales??{}};
+const next={...prev,kasa:kasaByDay[day]??prev.kasa??{},prices:Object.fromEntries(['benzin','dizel','dizel_plus'].map(t=>[t,{...(running[t]||{})}])),fuelProducts:stocksByDay[day]??prev.fuelProducts??{},fuelSales:salesByDay[day]??prev.fuelSales??{},dailyFuelSales:{...(prev.dailyFuelSales||{}),...(dailySales[day]||{})}};
 const [tx,op]=await Promise.all([allRows('ssoil_shift_transactions','select=kind,first_value,second_value,description,amount,bank_id&business_date=eq.'+day+'&deleted_at=is.null&order=id.asc'),allRows('ssoil_shift_bank_opening','select=bank_id,opening_balance&business_date=eq.'+day+'&order=bank_id.asc')]);next.banks=banks;next.bankTransactions=tx;next.bankOpenings=op;
 await putDay(day,next);archive[day]=next;status('Geçmiş güncelleniyor: '+day)
 }
@@ -159,6 +159,7 @@ try{const products=await api('ssoil_snapshots?kind=eq.products&select=data&limit
 $('syncInfo').textContent='Son güncelleme: '+new Date().toLocaleString('tr-TR')+' · '+days.size+' tarih';
 status('Geçmişler telefona kaydedildi.');render()
 }catch(e){status('Geçmiş güncellemesi tamamlanamadı. Tekrar deneyin. Eski kayıtlar korunuyor.')}finally{syncing=false}
+await fetchCurrent().catch(()=>{});
 }
 $('signIn').onclick=async()=>{status('Giriş yapılıyor…');try{const r=await fetch(URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('password').value})});if(!r.ok)throw Error('Giriş başarısız');session=await r.json();session.expiry=Date.now()+(session.expires_in||3600)*1000;localStorage.setItem('ssoil_pwa_session',JSON.stringify(session));$('password').value='';view();refreshGasoilQuote();await syncAll();clearInterval(timer);timer=setInterval(()=>{if(!document.hidden&&navigator.onLine)fetchCurrent().catch(()=>{});},5000)}catch(e){status('Giriş başarısız. Bilgileri ve bağlantıyı kontrol edin.')}};
 
